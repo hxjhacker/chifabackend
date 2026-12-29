@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     ozonexpress_api_base_url: str = "https://api.ozonexpress.ma"
     ozonexpress_customer_id: str = ""
     ozonexpress_api_key: str = ""
+    ozonexpress_default_stock: str = "0"
     ozonexpress_send_tracking_number: bool = False
     ozonexpress_cities_endpoint: str = "/customers/{customer_id}/{api_key}/cities"
     ozonexpress_city_map_json: str = ""

@@ -1695,6 +1695,17 @@ async def admin_send_livraison(order_id: str, request: Request):
             order = _load_order(session, order_id)
             if not order:
                 return JSONResponse({"success": False, "detail": "order_not_found"}, status_code=404)
+            if carrier_id == "ozonexpress":
+                stock_override = None
+                stock_source = ""
+                for key in ("ozon_stock", "parcel_stock", "stock_mode", "use_stock", "from_stock", "default_stock"):
+                    if key in body and body.get(key) is not None:
+                        stock_override = body.get(key)
+                        stock_source = f"request.{key}"
+                        break
+                if stock_override is not None:
+                    object.__setattr__(order, "_ozon_stock_override", str(stock_override))
+                    object.__setattr__(order, "_ozon_stock_override_source", stock_source)
 
             outcome = _dispatch_one(
                 session,

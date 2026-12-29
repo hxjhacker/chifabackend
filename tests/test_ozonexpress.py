@@ -43,11 +43,14 @@ class OzonExpressServiceTest(unittest.TestCase):
             courier_notes="",
             external_ref="#CFG-AB12",
         )
-        payload = order_payload(order, "1")
+        with patch("app.services.ozonexpress.settings.ozonexpress_default_stock", "0"):
+            payload = order_payload(order, "1")
         self.assertEqual(payload["parcel-nature"], "Pack Bien-être S1 - 18cm")
         self.assertEqual(payload["parcel-address"], "الدار البيضاء")
         self.assertNotIn("tracking-number", payload)
         self.assertEqual(payload["parcel-open"], "2")
+        self.assertEqual(payload["parcel-stock"], "0")
+        self.assertNotIn("products", payload)
         self.assertEqual(payload["parcel-price"], "499")
 
     def test_city_alias_mapping_arabic_to_city_id(self):
@@ -154,6 +157,7 @@ class OzonExpressServiceTest(unittest.TestCase):
         with (
             patch("app.services.ozonexpress.resolve_registry_city", return_value={"matched": True, "carrier_value": {"city_id": "199"}}),
             patch("app.services.ozonexpress.configured", return_value=True),
+            patch("app.services.ozonexpress.settings.ozonexpress_default_stock", "0"),
             patch("app.services.ozonexpress.httpx.AsyncClient", return_value=FakeClient()),
         ):
             result = __import__("asyncio").run(create_parcel(order))
@@ -163,6 +167,8 @@ class OzonExpressServiceTest(unittest.TestCase):
         self.assertIsInstance(sent_files, dict)
         self.assertIn("parcel-address", sent_files)
         self.assertEqual(sent_files["parcel-address"], (None, "Marrakech"))
+        self.assertEqual(sent_files["parcel-stock"], (None, "0"))
+        self.assertNotIn("products", sent_files)
 
     def test_create_parcel_returns_live_envelope_error_message(self):
         order = SimpleNamespace(
@@ -201,6 +207,7 @@ class OzonExpressServiceTest(unittest.TestCase):
         with (
             patch("app.services.ozonexpress.resolve_registry_city", return_value={"matched": True, "carrier_value": {"city_id": "199"}}),
             patch("app.services.ozonexpress.configured", return_value=True),
+            patch("app.services.ozonexpress.settings.ozonexpress_default_stock", "0"),
             patch("app.services.ozonexpress.httpx.AsyncClient", return_value=FakeClient()),
         ):
             result = __import__("asyncio").run(create_parcel(order))

@@ -127,6 +127,46 @@ def _safe_snippet(value: Any, limit: int = MAX_RESPONSE_SNIPPET) -> str:
     return _redact_text(raw)[:limit]
 
 
+def _normalize_stock_value(value: Any, fallback: str = "0") -> str:
+    raw = str(value or "").strip().lower()
+    if raw == "":
+        raw = str(fallback or "0").strip().lower()
+    if raw in ("0", "false", "no", "pickup", "ramassage"):
+        return "0"
+    if raw in ("1", "true", "yes", "stock"):
+        return "1"
+    if raw.isdigit():
+        return "1" if int(raw) > 0 else "0"
+    return "0" if str(fallback or "0").strip() == "0" else "1"
+
+
+def _stock_resolution(order: Any) -> dict[str, str]:
+    default_raw = str(getattr(settings, "ozonexpress_default_stock", "0") or "0").strip()
+    default_stock = _normalize_stock_value(default_raw, "0")
+    override_raw = ""
+    override_source = ""
+    for attr in ("_ozon_stock_override", "parcel_stock", "stock_mode"):
+        if not hasattr(order, attr):
+            continue
+        value = getattr(order, attr)
+        if value in (None, ""):
+            continue
+        override_raw = str(value).strip()
+        if attr == "_ozon_stock_override":
+            override_source = str(getattr(order, "_ozon_stock_override_source", "") or attr).strip() or attr
+        else:
+            override_source = attr
+        break
+    effective = _normalize_stock_value(override_raw if override_raw else default_stock, default_stock)
+    return {
+        "default_stock_raw": default_raw,
+        "default_stock": default_stock,
+        "override_raw": override_raw,
+        "override_source": override_source,
+        "stock_mode": effective,
+    }
+
+
 def add_parcel_url() -> str:
     customer_id = (settings.ozonexpress_customer_id or "").strip()
     api_key = (settings.ozonexpress_api_key or "").strip()
@@ -329,9 +369,8 @@ def order_payload(order: Any, city_id: str) -> dict[str, str]:
     if qty < 1:
         qty = 1
     product_ref = str(getattr(order, "product_code", None) or slug or "ITEM").strip().upper().replace(" ", "_")
-    stock_mode = str(getattr(order, "parcel_stock", None) or getattr(order, "stock_mode", None) or "1").strip()
-    if stock_mode not in ("0", "1"):
-        stock_mode = "1"
+    stock_info = _stock_resolution(order)
+    stock_mode = stock_info["stock_mode"]
     payload: dict[str, str] = {
         "parcel-receiver": str(getattr(order, "full_name", "") or getattr(order, "customer_name", "") or "Client").strip() or "Client",
         "parcel-phone": normalize_phone(str(getattr(order, "phone_national", "") or getattr(order, "phone", "") or "")) or "",
@@ -527,6 +566,7 @@ async def create_parcel(order: Any) -> dict[str, Any]:
         return {"ok": False, "error": validation_error, "raw": payload}
     url = add_parcel_url()
     files = {key: (None, str(value)) for key, value in payload.items() if value not in ("", None)}
+    stock_info = _stock_resolution(order)
     summary = {
         "fields": sorted(payload.keys()),
         "parcel-city": payload.get("parcel-city"),
@@ -535,6 +575,11 @@ async def create_parcel(order: Any) -> dict[str, Any]:
         "parcel-open": payload.get("parcel-open"),
         "has-tracking-number": "tracking-number" in payload and bool(str(payload.get("tracking-number") or "").strip()),
         "has-products": "products" in payload and bool(str(payload.get("products") or "").strip()),
+        "default-stock-configured-raw": stock_info["default_stock_raw"],
+        "default-stock-effective": stock_info["default_stock"],
+        "stock-override-raw": stock_info["override_raw"] or None,
+        "stock-override-source": stock_info["override_source"] or None,
+        "stock-effective": stock_info["stock_mode"],
     }
     log.info("ozon_add_parcel_request %s", _safe_snippet(summary))
     try:
