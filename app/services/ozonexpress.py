@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 import unicodedata
@@ -15,9 +16,11 @@ from app.services.city_registry import resolve_city as resolve_registry_city
 from app.services.silicone_pro import courier_name
 
 DEFAULT_TIMEOUT = 20.0
+MAX_RESPONSE_SNIPPET = 1000
 _CITY_CACHE_TTL_SECONDS = 60 * 60
 _city_cache: dict[str, Any] = {"rows": [], "index": {}, "cached_at": 0.0}
 _city_cache_lock: asyncio.Lock | None = None
+log = logging.getLogger("app.ozonexpress")
 
 PACK_NAMES = {
     "quran": "USB القرآن",
@@ -88,6 +91,40 @@ def _path_from_template(template: str, **values: str) -> str:
 
 def _base_url() -> str:
     return str(settings.ozonexpress_api_base_url or "https://api.ozonexpress.ma").rstrip("/")
+
+
+def _norm_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
+
+
+def _lookup_ci(payload: Any, *keys: str) -> Any:
+    if not isinstance(payload, dict):
+        return None
+    wanted = {_norm_key(key) for key in keys}
+    for raw_key, value in payload.items():
+        if _norm_key(raw_key) in wanted:
+            return value
+    return None
+
+
+def _redact_text(value: str) -> str:
+    text = str(value or "")
+    api_key = str(settings.ozonexpress_api_key or "").strip()
+    if api_key:
+        text = text.replace(api_key, "<redacted_api_key>")
+    text = re.sub(r"/customers/[^/\s]+/[^/\s]+/", "/customers/<redacted>/<redacted>/", text)
+    return text
+
+
+def _safe_snippet(value: Any, limit: int = MAX_RESPONSE_SNIPPET) -> str:
+    if isinstance(value, str):
+        raw = value
+    else:
+        try:
+            raw = json.dumps(value, ensure_ascii=False)
+        except Exception:
+            raw = str(value)
+    return _redact_text(raw)[:limit]
 
 
 def add_parcel_url() -> str:
@@ -292,57 +329,155 @@ def order_payload(order: Any, city_id: str) -> dict[str, str]:
     if qty < 1:
         qty = 1
     product_ref = str(getattr(order, "product_code", None) or slug or "ITEM").strip().upper().replace(" ", "_")
+    stock_mode = str(getattr(order, "parcel_stock", None) or getattr(order, "stock_mode", None) or "1").strip()
+    if stock_mode not in ("0", "1"):
+        stock_mode = "1"
     payload: dict[str, str] = {
         "parcel-receiver": str(getattr(order, "full_name", "") or getattr(order, "customer_name", "") or "Client").strip() or "Client",
         "parcel-phone": normalize_phone(str(getattr(order, "phone_national", "") or getattr(order, "phone", "") or "")) or "",
         "parcel-city": str(city_id),
         "parcel-address": address,
         "parcel-price": f"{price:.2f}".rstrip("0").rstrip(".") if price == int(price) else f"{price:.2f}",
-        "parcel-stock": "1",
-        "parcel-open": "1",
+        "parcel-stock": stock_mode,
+        "parcel-open": "2",
         "parcel-fragile": "0",
         "parcel-replace": "0",
         "parcel-nature": discreet,
-        "products": json.dumps([{"ref": product_ref[:80], "qnty": qty}], ensure_ascii=False),
     }
+    if stock_mode == "1":
+        payload["products"] = json.dumps([{"ref": product_ref[:80], "qnty": qty}], ensure_ascii=False)
     note = str(getattr(order, "courier_notes", "") or "").strip()
     if note:
         payload["parcel-note"] = note
     if ref and bool(getattr(settings, "ozonexpress_send_tracking_number", False)):
-        payload["tracking-number"] = ref
+        payload["tracking-number"] = ref.lstrip("#").strip()
     declared = _declared_value(price)
     if declared:
         payload["parcel-declared-value"] = declared
     return payload
 
 
-def parse_create_response(payload: Any) -> dict[str, Any]:
+def _envelope(payload: Any) -> dict[str, Any] | None:
+    if not isinstance(payload, dict):
+        return None
+    node = _lookup_ci(payload, "ADD-PARCEL")
+    return node if isinstance(node, dict) else None
+
+
+def _candidate_nodes(payload: Any) -> list[dict[str, Any]]:
+    nodes: list[dict[str, Any]] = []
+    seen: set[int] = set()
+
+    def add(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        marker = id(node)
+        if marker in seen:
+            return
+        seen.add(marker)
+        nodes.append(node)
+
+    add(payload)
+    env = _envelope(payload)
+    add(env)
+    for base in (payload, env):
+        if not isinstance(base, dict):
+            continue
+        for key in ("NEW-PARCEL", "CHECK_API", "data", "result", "parcel"):
+            add(_lookup_ci(base, key))
+    return nodes
+
+
+def _extract_message(payload: Any, fallback: str = "") -> str:
+    env = _envelope(payload)
+    if isinstance(env, dict):
+        customer = _lookup_ci(env, "CUSTOMER")
+        customer_result = str(_lookup_ci(customer, "RESULT") or "").strip().upper() if isinstance(customer, dict) else ""
+        customer_message = str(_lookup_ci(customer, "MESSAGE") or "").strip() if isinstance(customer, dict) else ""
+        result = str(_lookup_ci(env, "RESULT") or "").strip().upper()
+        message = str(_lookup_ci(env, "MESSAGE") or "").strip()
+        if customer_result == "ERROR":
+            return customer_message or message or fallback
+        if result == "ERROR":
+            return message or customer_message or fallback
     if isinstance(payload, dict):
-        tracking = str(payload.get("TRACKING-NUMBER") or payload.get("tracking_number") or payload.get("tracking") or "").strip()
-        return {
-            "tracking_number": tracking,
-            "city_name": str(payload.get("CITY_NAME") or payload.get("city_name") or "").strip(),
-            "city_id": str(payload.get("CITY_ID") or payload.get("city_id") or "").strip(),
-            "raw": payload,
-        }
-    return {"tracking_number": "", "city_name": "", "city_id": "", "raw": payload}
+        for key in ("message", "error", "detail", "msg"):
+            value = _lookup_ci(payload, key)
+            if value not in (None, "", False, True):
+                return str(value).strip()
+    if isinstance(payload, str):
+        text = payload.strip()
+        if text:
+            return text
+    return fallback
+
+
+def parse_create_response(payload: Any) -> dict[str, Any]:
+    env = _envelope(payload)
+    customer = _lookup_ci(env, "CUSTOMER") if isinstance(env, dict) else None
+    customer_result = str(_lookup_ci(customer, "RESULT") or "").strip().upper() if isinstance(customer, dict) else ""
+    customer_message = str(_lookup_ci(customer, "MESSAGE") or "").strip() if isinstance(customer, dict) else ""
+    envelope_result = str(_lookup_ci(env, "RESULT") or "").strip().upper() if isinstance(env, dict) else ""
+    envelope_message = str(_lookup_ci(env, "MESSAGE") or "").strip() if isinstance(env, dict) else ""
+    tracking = ""
+    city_name = ""
+    city_id = ""
+    delivered_price = ""
+    returned_price = ""
+    refused_price = ""
+    for node in _candidate_nodes(payload):
+        if not tracking:
+            tracking = str(_lookup_ci(node, "TRACKING-NUMBER", "tracking_number", "tracking") or "").strip()
+        if not city_id:
+            city_id = str(_lookup_ci(node, "CITY_ID", "city_id") or "").strip()
+        if not city_name:
+            city_name = str(_lookup_ci(node, "CITY_NAME", "city_name") or "").strip()
+        if not delivered_price:
+            delivered_price = str(_lookup_ci(node, "DELIVERED-PRICE", "delivered_price") or "").strip()
+        if not returned_price:
+            returned_price = str(_lookup_ci(node, "RETURNED-PRICE", "returned_price") or "").strip()
+        if not refused_price:
+            refused_price = str(_lookup_ci(node, "REFUSED-PRICE", "refused_price") or "").strip()
+    message = _extract_message(payload, envelope_message or customer_message or "")
+    failed = customer_result == "ERROR" or envelope_result == "ERROR"
+    return {
+        "tracking_number": tracking,
+        "city_name": city_name,
+        "city_id": city_id,
+        "delivered_price": delivered_price,
+        "returned_price": returned_price,
+        "refused_price": refused_price,
+        "customer_result": customer_result,
+        "customer_message": customer_message,
+        "result": envelope_result,
+        "message": message,
+        "failed": failed,
+        "raw": payload,
+    }
 
 
 def _error_text(payload: Any, fallback: str = "") -> str:
+    message = _extract_message(payload, "")
+    if message:
+        return _redact_text(message)
     if isinstance(payload, dict):
-        for key in ("message", "error", "detail", "msg"):
-            value = payload.get(key)
-            if value not in (None, "", False, True):
-                return str(value).strip()
-        errors = payload.get("errors")
+        errors = _lookup_ci(payload, "errors")
         if isinstance(errors, list):
             parts = [str(item.get("message") or item.get("error") or item).strip() for item in errors]
             merged = " · ".join(part for part in parts if part)
             if merged:
-                return merged
+                return _redact_text(merged)
     if isinstance(payload, str) and payload.strip():
-        return payload.strip()
-    return fallback or "ozonexpress_request_failed"
+        return _redact_text(payload.strip())
+    return _redact_text(fallback or "ozonexpress_request_failed")
+
+
+def _validate_payload_required(payload: dict[str, str]) -> str | None:
+    required = ("parcel-receiver", "parcel-phone", "parcel-city", "parcel-address", "parcel-price", "parcel-stock")
+    for key in required:
+        if str(payload.get(key) or "").strip() == "":
+            return f"OzonExpress: missing required field `{key}`"
+    return None
 
 
 def to_arabic_error(message: str) -> str:
@@ -387,25 +522,64 @@ async def create_parcel(order: Any) -> dict[str, Any]:
     payload = order_payload(order, city_id)
     if not payload.get("parcel-phone"):
         return {"ok": False, "error": "invalid_ma_phone", "raw": payload}
+    validation_error = _validate_payload_required(payload)
+    if validation_error:
+        return {"ok": False, "error": validation_error, "raw": payload}
     url = add_parcel_url()
-    files = [(key, (None, value)) for key, value in payload.items() if value not in ("", None)]
+    files = {key: (None, str(value)) for key, value in payload.items() if value not in ("", None)}
+    summary = {
+        "fields": sorted(payload.keys()),
+        "parcel-city": payload.get("parcel-city"),
+        "parcel-price": payload.get("parcel-price"),
+        "parcel-stock": payload.get("parcel-stock"),
+        "parcel-open": payload.get("parcel-open"),
+        "has-tracking-number": "tracking-number" in payload and bool(str(payload.get("tracking-number") or "").strip()),
+        "has-products": "products" in payload and bool(str(payload.get("products") or "").strip()),
+    }
+    log.info("ozon_add_parcel_request %s", _safe_snippet(summary))
     try:
         async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT, follow_redirects=True) as client:
             response = await client.post(url, files=files, headers={"Accept": "application/json"})
     except httpx.TimeoutException:
         return {"ok": False, "error": "ozonexpress_timeout", "raw": payload}
     except httpx.HTTPError as exc:
-        return {"ok": False, "error": str(exc) or "ozonexpress_http_error", "raw": payload}
+        return {"ok": False, "error": _redact_text(str(exc) or "ozonexpress_http_error"), "raw": payload}
     body: Any
+    raw_response_text = response.text
+    log.info(
+        "ozon_add_parcel_response status=%s body=%s",
+        response.status_code,
+        _safe_snippet(raw_response_text),
+    )
     try:
         body = response.json()
     except Exception:
-        body = response.text
-    parsed = parse_create_response(body)
-    if response.status_code >= 400 or not parsed["tracking_number"]:
+        snippet = _safe_snippet(raw_response_text)
         return {
             "ok": False,
-            "error": _error_text(body, f"ozonexpress_http_{response.status_code}"),
+            "error": f"OzonExpress: invalid non-JSON response ({response.status_code}) — {snippet}",
+            "raw": snippet,
+            "request": payload,
+        }
+    parsed = parse_create_response(body)
+    if parsed.get("failed"):
+        return {
+            "ok": False,
+            "error": f"OzonExpress: {_error_text(parsed.get('message') or body, 'request_failed')}",
+            "raw": body,
+            "request": payload,
+        }
+    if response.status_code >= 400:
+        return {
+            "ok": False,
+            "error": f"OzonExpress: {_error_text(body, f'http_{response.status_code}')}",
+            "raw": body,
+            "request": payload,
+        }
+    if not parsed["tracking_number"]:
+        return {
+            "ok": False,
+            "error": f"OzonExpress: no tracking number in response ({response.status_code}) — {_safe_snippet(body)}",
             "raw": body,
             "request": payload,
         }
