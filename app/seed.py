@@ -7,6 +7,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, select
 
 from app.models import Order, OrderItem, Product
+from app.services.pricing import SILICONE_PRO_TIER_PRICE_CENTS
 
 CATALOG = [
     {
@@ -106,6 +107,48 @@ CATALOG = [
         "quick_product_id": None,
         "stock_quantity": 999,
         "default_price_cents": 29900,
+    },
+    {
+        "slug": "royal-honey",
+        "code": "ROYAL_HONEY",
+        "name_ar": "عسل الطاقة والجينسنغ الملكي",
+        "name_en": "Royal Energy Honey",
+        "tagline_ar": "عسل بالأعشاب والجينسنغ لروتين النشاط اليومي.",
+        "description_ar": "عسل الطاقة والجينسنغ الملكي مع شحن سري مجاني والدفع عند الاستلام.",
+        "accent": "gold",
+        "category": "standard",
+        "is_quick_stock": False,
+        "quick_product_id": None,
+        "stock_quantity": 999,
+        "default_price_cents": 14900,
+    },
+    {
+        "slug": "royal-oil",
+        "code": "ROYAL_OIL",
+        "name_ar": "زيت التدليك والنشاط المركز",
+        "name_en": "Royal Massage Oil",
+        "tagline_ar": "زيت تدليك دافئ بملمس خفيف وروتين استعمال بسيط.",
+        "description_ar": "زيت التدليك والنشاط المركز مع شحن سري مجاني والدفع عند الاستلام.",
+        "accent": "ember",
+        "category": "standard",
+        "is_quick_stock": False,
+        "quick_product_id": None,
+        "stock_quantity": 999,
+        "default_price_cents": 12900,
+    },
+    {
+        "slug": "silicone-pro",
+        "code": "SILICONE_PRO",
+        "name_ar": "منتج السيليكون الطبي الفاخر - الإصدار المطور",
+        "name_en": "Pack Bien-etre S1",
+        "tagline_ar": "سيليكون طبي آمن وجودة عالية، مع توصيل سري 100%.",
+        "description_ar": "منتج السيليكون الطبي الفاخر - الإصدار المطور. تغليف سري وغلاف مغلق بالكامل. الدفع عند الاستلام.",
+        "accent": "gold",
+        "category": "standard",
+        "is_quick_stock": False,
+        "quick_product_id": None,
+        "stock_quantity": 999,
+        "default_price_cents": SILICONE_PRO_TIER_PRICE_CENTS[1],
     },
 ]
 

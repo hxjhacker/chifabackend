@@ -20,6 +20,8 @@ from app.db import engine, get_session
 from app.dependencies import client_ip, get_current_admin
 from app.models import Order, Product
 from app.services.catalog import clean_product_code, find_product, resolve_order_slug
+from app.services.pricing import SILICONE_PRO_SLUG, SILICONE_PRO_TIER_PRICE_CENTS
+from app.services.silicone_pro import size_suffix
 from app.services.quick_livraison import create_quick_stock_order, unmapped_city_detail
 from app.rate_limit import login_limiter
 from app.security import (
@@ -40,6 +42,7 @@ from app.services.carrier_rates import (
     resolve_dispatch_shipping_cost,
 )
 from app.services.carriers import (
+    ALLOWED_CARRIERS,
     carrier_catalog,
     get_carrier,
     normalize_carrier,
@@ -47,6 +50,7 @@ from app.services.carriers import (
 )
 from app.services.carriers.quick import is_dummy_parcel_code, quick_client_code, sync_quick_districts
 from app.services.meta_livraison_cities import is_official_meta_city, resolve_meta_city
+from app.services.tracking_sync import normalize_tracking_status
 from app.utils.regions import region_id_for_city
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -77,6 +81,9 @@ PACK_NAMES = {
     "educative": "الفلاشة التعليمية الذكية",
     "extra": "مفتاح إضافي بسعر العرض",
     "pack-royal-power": "الباك الملكي",
+    "royal-honey": "عسل الطاقة والجينسنغ الملكي",
+    "royal-oil": "زيت التدليك والنشاط المركز",
+    "silicone-pro": "منتج السيليكون الطبي الفاخر - الإصدار المطور",
 }
 
 
@@ -91,11 +98,16 @@ class BulkOrderIds(BaseModel):
     order_ids: list[str] = Field(default_factory=list)
     tracking_numbers: list[str] = Field(default_factory=list)
     carrier: str | None = None
+    force_resend: bool = False
 
 
 class QuickStockDispatchRequest(BaseModel):
     product_id: int | None = Field(default=None, ge=1)
     quantity: int = Field(default=1, ge=1)
+
+
+class RefreshTrackingRequest(BaseModel):
+    tracking_number: str | None = None
 
 
 _QUICK_ORDER_SNAPSHOT_ATTRS = (
@@ -158,12 +170,16 @@ def _composed_address(order: Order) -> str:
     return "ØŒ ".join(part for part in bits if part)
 
 
-def _has_complete_confirm_details(order: Order) -> bool:
+def _has_complete_confirm_details(order: Order, carrier: str | None = None) -> bool:
     name = str(getattr(order, "full_name", "") or "").strip()
     city = str(getattr(order, "city", "") or "").strip()
     phone = str(getattr(order, "phone", "") or getattr(order, "phone_national", "") or "").strip()
     address = _composed_address(order)
-    if len(name) < 3 or len(city) < 2 or not phone or len(address) < 8:
+    if len(name) < 3 or len(city) < 2 or not phone:
+        return False
+    if getattr(order, "product_slug", None) == SILICONE_PRO_SLUG and carrier in (None, "gooli") and address in ("", city):
+        return True
+    if len(address) < 8:
         return False
     rest = address.replace(city, " ")
     for ch in "ØŒ,.- \t":
@@ -296,7 +312,7 @@ def _pack_label(order: Order, session: Session | None = None) -> str:
     slug = str(order.product_slug or "").strip()
     qty = int(order.tier_qty or 1)
     primary = _pack_name(slug, session) if slug == "pack-royal-power" else f"{_pack_name(slug, session)} × {qty}"
-    parts = [primary]
+    parts = [primary + size_suffix(slug, getattr(order, "size_cm", None))]
     if order.cross_sell_slug:
         parts.append(_pack_name(order.cross_sell_slug, session))
     if order.upsell_slug:
@@ -340,6 +356,7 @@ def _serialize_order(order: Order, session: Session | None = None) -> dict:
         "phone": order.phone,
         "phone_national": order.phone_national,
         "product_slug": order.product_slug,
+        "size_cm": getattr(order, "size_cm", None),
         "tier_qty": order.tier_qty,
         "cross_sell_slug": order.cross_sell_slug,
         "upsell_slug": order.upsell_slug,
@@ -378,6 +395,8 @@ def _serialize_order(order: Order, session: Session | None = None) -> dict:
         "meta_livraison_ticket_url": getattr(order, "meta_livraison_ticket_url", None),
         "carrier": normalize_carrier(getattr(order, "carrier", None)),
         "carrier_status": getattr(order, "carrier_status", None),
+        "carrier_error": getattr(order, "carrier_error", None),
+        "carrier_reference": getattr(order, "carrier_reference", None),
         "dispatched_at": _iso(getattr(order, "dispatched_at", None)),
         "shipping_cost": getattr(order, "shipping_cost", None),
         "product_code": _order_product_code(order, session),
@@ -470,6 +489,36 @@ def _bulk_tokens(payload: BulkOrderIds) -> list[str]:
     return out
 
 
+def _requested_carrier(value: str | None) -> str | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    token = raw.lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "meta_livraison",
+        "meta",
+        "metalivraison",
+        "quick_livraison",
+        "quick",
+        "quicklivraison",
+        "gooli",
+        "gooli_express",
+        "gooliexpress",
+        "force_log",
+        "force",
+        "forcelog",
+        "ozonexpress",
+        "ozon",
+        "ozon_express",
+    }
+    if token not in aliases:
+        raise HTTPException(status_code=422, detail="invalid_carrier")
+    carrier_id = normalize_carrier(raw)
+    if carrier_id not in ALLOWED_CARRIERS:
+        raise HTTPException(status_code=422, detail="invalid_carrier")
+    return carrier_id
+
+
 def _load_order_or_tracking(session: Session, token: str) -> Order | None:
     order = _load_order(session, token)
     if order:
@@ -511,6 +560,7 @@ def _persist_shipped(
     commit: bool = True,
     carrier: str | None = None,
     shipping_cost: float | None = None,
+    carrier_reference: str | None = None,
 ) -> None:
     cols = _order_column_names(session)
     now = datetime.now(timezone.utc)
@@ -520,6 +570,8 @@ def _persist_shipped(
     _assign(order, cols, "meta_livraison_sent_at", getattr(order, "meta_livraison_sent_at", None) or now)
     _assign(order, cols, "carrier", carrier_id)
     _assign(order, cols, "carrier_status", "sent_to_carrier")
+    _assign(order, cols, "carrier_error", None)
+    _assign(order, cols, "carrier_reference", (carrier_reference or code)[:120] if (carrier_reference or code) else None)
     _assign(order, cols, "dispatched_at", getattr(order, "dispatched_at", None) or now)
     if shipping_cost is not None:
         try:
@@ -546,16 +598,30 @@ def _dispatch_one(
     api_key: str = "",
     api_secret: str = "",
     base_url: str = "",
+    force_resend: bool = False,
 ) -> dict[str, Any]:
     _ = (api_key, api_secret, base_url)
+    cols = _order_column_names(session)
     order_id = str(order.id)
     status_now = _display_status(str(getattr(order, "status", "") or ""))
     city = str(getattr(order, "city", "") or "").strip()
     existing = str(getattr(order, "meta_livraison_code", "") or "").strip()
     if status_now == "cancelled":
+        _assign(order, cols, "carrier_error", "cannot_ship_cancelled")
+        session.add(order)
         return {"order_id": order_id, "success": False, "tracking": "", "error": "cannot_ship_cancelled"}
     if len(city) < 2:
+        _assign(order, cols, "carrier_error", "invalid_city")
+        session.add(order)
         return {"order_id": order_id, "success": False, "tracking": "", "error": "invalid_city"}
+    if existing and normalize_carrier(carrier or getattr(order, "carrier", None)) == "ozonexpress" and not force_resend:
+        return {
+            "order_id": order_id,
+            "success": False,
+            "tracking": existing,
+            "error": "already_has_tracking_code",
+            "carrier": "ozonexpress",
+        }
     if existing:
         return {
             "order_id": order_id,
@@ -565,10 +631,14 @@ def _dispatch_one(
             "carrier": normalize_carrier(getattr(order, "carrier", None)),
         }
     if require_confirmed and status_now not in ("confirmed", "shipped"):
+        _assign(order, cols, "carrier_error", "order_not_confirmed")
+        session.add(order)
         return {"order_id": order_id, "success": False, "tracking": "", "error": "order_not_confirmed"}
-    if not _has_complete_confirm_details(order):
-        return {"order_id": order_id, "success": False, "tracking": "", "error": "confirmation_details_required"}
     carrier_id = normalize_carrier(carrier or getattr(order, "carrier", None))
+    if not _has_complete_confirm_details(order, carrier_id):
+        _assign(order, cols, "carrier_error", "confirmation_details_required")
+        session.add(order)
+        return {"order_id": order_id, "success": False, "tracking": "", "error": "confirmation_details_required"}
     adapter = get_carrier(carrier_id)
     if not adapter.is_configured():
         return {
@@ -581,6 +651,10 @@ def _dispatch_one(
     result = run_sync(adapter.create_shipment(order))
     if not result.get("ok"):
         err = _detail_text(result.get("error") if result.get("error") not in (None, "") else result.get("raw"))
+        _assign(order, cols, "carrier_error", err[:500] if err else "shipment_failed")
+        _assign(order, cols, "carrier_status", "dispatch_failed")
+        _assign(order, cols, "updated_at", datetime.now(timezone.utc))
+        session.add(order)
         return {
             "order_id": order_id,
             "success": False,
@@ -590,9 +664,19 @@ def _dispatch_one(
         }
     code = str(result.get("tracking_number") or "").strip() or str(order.id).replace("-", "")[:8].upper()
     ticket_url = str(result.get("ticket_url") or "").strip() or None
+    carrier_reference = str(result.get("carrier_reference") or result.get("tracking_number") or code).strip() or None
     billed = extract_quick_billed_fee(result.get("raw") or result) if carrier_id == "quick_livraison" else None
     shipping_cost = resolve_dispatch_shipping_cost(session, order, carrier_id, billed=billed)
-    _persist_shipped(session, order, code, ticket_url, commit=commit, carrier=carrier_id, shipping_cost=shipping_cost)
+    _persist_shipped(
+        session,
+        order,
+        code,
+        ticket_url,
+        commit=commit,
+        carrier=carrier_id,
+        shipping_cost=shipping_cost,
+        carrier_reference=carrier_reference,
+    )
     return {"order_id": order_id, "success": True, "tracking": code, "error": "", "carrier": carrier_id, "shipping_cost": shipping_cost}
 
 
@@ -667,6 +751,8 @@ def apply_order_update(
     if "product_slug" in data and data["product_slug"]:
         raw = str(data["product_slug"]).strip()[:64]
         slug = resolve_order_slug(session, raw) if session is not None else raw
+        if slug and slug != order.product_slug:
+            _assign(order, known, "size_cm", None)
         _assign(order, known, "product_slug", slug or order.product_slug)
     if "tier_qty" in data and data["tier_qty"]:
         qty = int(data["tier_qty"])
@@ -897,6 +983,17 @@ def admin_sync_quick_cities(
     return sync_quick_districts(session)
 
 
+@router.post("/carriers/ozonexpress/sync-cities")
+def admin_sync_ozon_cities(admin: dict = Depends(get_current_admin)):
+    _ = admin
+    if not get_carrier("ozonexpress").is_configured():
+        raise HTTPException(status_code=400, detail="ozonexpress_not_configured")
+    from app.services.ozonexpress import fetch_cities
+
+    rows = run_sync(fetch_cities(force=True))
+    return {"count": len(rows), "cities": rows}
+
+
 @router.get("/views")
 def admin_views(
     range_name: str = Query("today", alias="range"),
@@ -1105,6 +1202,10 @@ def admin_create_order(
     if cents < 100:
         raise HTTPException(status_code=422, detail="invalid_price")
     slug = resolve_order_slug(session, str(body.get("product_slug") or "quran"))
+    if slug == SILICONE_PRO_SLUG and (
+        body.get("tier_qty", 1) != qty or cents != SILICONE_PRO_TIER_PRICE_CENTS.get(qty)
+    ):
+        raise HTTPException(status_code=422, detail="invalid_price")
     allowed_cross = ("quran", "kids", "music", "educative", "taalim", "extra")
     cross = str(body.get("cross_sell_slug") or body.get("secondary_product") or "").strip() or None
     if cross not in allowed_cross:
@@ -1327,7 +1428,7 @@ def admin_bulk_livraison(
     tokens = _bulk_tokens(payload)
     if not tokens:
         raise HTTPException(status_code=422, detail="order_ids_required")
-    carrier_id = normalize_carrier(payload.carrier) if payload.carrier else None
+    carrier_id = _requested_carrier(payload.carrier)
     if carrier_id:
         adapter = get_carrier(carrier_id)
         if not adapter.is_configured():
@@ -1348,6 +1449,7 @@ def admin_bulk_livraison(
                         require_confirmed=True,
                         commit=False,
                         carrier=carrier_id,
+                        force_resend=bool(payload.force_resend),
                     )
                 )
             session.commit()
@@ -1386,6 +1488,51 @@ async def admin_sync_tracking(admin: dict = Depends(get_current_admin)):
                 "details": [],
             },
         )
+
+
+@router.post("/orders/{order_id}/refresh-tracking")
+def admin_refresh_order_tracking(
+    order_id: str,
+    payload: RefreshTrackingRequest = Body(default_factory=RefreshTrackingRequest),
+    admin: dict = Depends(get_current_admin),
+    session: Session = Depends(get_session),
+):
+    _ = admin
+    order = _load_order(session, order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="order_not_found")
+    carrier_id = normalize_carrier(getattr(order, "carrier", None))
+    adapter = get_carrier(carrier_id)
+    if not adapter.is_configured():
+        raise HTTPException(status_code=400, detail=f"{carrier_id}_not_configured")
+    tracking = str(payload.tracking_number or getattr(order, "meta_livraison_code", "") or "").strip()
+    if not tracking:
+        raise HTTPException(status_code=422, detail="tracking_number_required")
+    extra_codes: list[str] = []
+    fallback_cfg = quick_client_code(order)
+    if fallback_cfg and fallback_cfg != tracking:
+        extra_codes.append(fallback_cfg)
+    result = run_sync(adapter.get_tracking_status(tracking, extra_codes=extra_codes))
+    raw_status = str(result.get("raw") or result.get("status") or "")
+    mapped = normalize_tracking_status(raw_status)
+    cols = _order_column_names(session)
+    _assign(order, cols, "carrier_status", raw_status[:50] if raw_status else getattr(order, "carrier_status", None))
+    _assign(order, cols, "carrier_error", "" if result.get("ok") else _detail_text(result.get("error") or "unknown_status"))
+    if result.get("ok") and mapped and mapped != _display_status(str(getattr(order, "status", "") or "")):
+        _assign(order, cols, "status", mapped)
+        _stamp_status(order, mapped, cols)
+    _assign(order, cols, "updated_at", datetime.now(timezone.utc))
+    session.add(order)
+    session.commit()
+    session.refresh(order)
+    return {
+        "ok": bool(result.get("ok")),
+        "carrier": carrier_id,
+        "tracking_number": tracking,
+        "raw_status": raw_status,
+        "mapped_status": mapped,
+        "order": _serialize_order(order, session),
+    }
 
 
 @router.post("/orders/bulk-labels")
@@ -1511,6 +1658,8 @@ async def admin_send_livraison(order_id: str, request: Request):
             except Exception:
                 body = {}
             carrier = body.get("carrier") if body else None
+            force_resend = bool(body.get("force_resend")) if body else False
+            carrier_id = _requested_carrier(str(carrier) if carrier else None)
 
             order = _load_order(session, order_id)
             if not order:
@@ -1520,7 +1669,8 @@ async def admin_send_livraison(order_id: str, request: Request):
                 session,
                 order,
                 require_confirmed=False,
-                carrier=str(carrier) if carrier else None,
+                carrier=carrier_id,
+                force_resend=force_resend,
             )
             if not outcome.get("success"):
                 detail = outcome.get("error") or "shipment_failed"
@@ -1581,7 +1731,7 @@ def _prepare_quick_stock_dispatch(order_id: str, body: QuickStockDispatchRequest
             payload = _serialize_order(order, session)
             payload.update({"success": True, "ok": True, "tracking_number": existing, "code_envoi": existing})
             return JSONResponse(content=payload)
-        if not _has_complete_confirm_details(order):
+        if not _has_complete_confirm_details(order, "quick_livraison"):
             return JSONResponse(
                 status_code=400,
                 content={

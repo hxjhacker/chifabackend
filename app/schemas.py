@@ -1,4 +1,9 @@
+import re
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from app.services.pricing import SILICONE_PRO_SLUG
+from app.services.silicone_pro import MAX_SIZE_CM, MIN_SIZE_CM
 
 
 class OrderCreate(BaseModel):
@@ -7,6 +12,7 @@ class OrderCreate(BaseModel):
     city: str = Field(min_length=2, max_length=80)
     address: str | None = Field(default=None, max_length=2000)
     product_slug: str
+    size_cm: int | None = Field(default=None, strict=True, ge=MIN_SIZE_CM, le=MAX_SIZE_CM)
     tier_qty: int = Field(ge=1, le=3)
     cross_sell_slug: str | None = None
     event_id: str = Field(min_length=8, max_length=80)
@@ -16,6 +22,15 @@ class OrderCreate(BaseModel):
     sccid: str | None = None
     landing_url: str | None = None
     defer_purchase: bool = False
+
+    @model_validator(mode="after")
+    def validate_silicone_order(self):
+        if self.product_slug == SILICONE_PRO_SLUG:
+            if self.size_cm is None:
+                raise ValueError("invalid_size_cm")
+            if not re.fullmatch(r"0[567][0-9]{8}", self.phone):
+                raise ValueError("invalid_ma_phone")
+        return self
 
 
 class UpsellCreate(BaseModel):

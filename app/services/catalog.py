@@ -18,6 +18,9 @@ PROTECTED_SLUGS = {
     "alkhatm_alrijali",
     "almisk_alabyad",
     "pack-royal-power",
+    "royal-honey",
+    "royal-oil",
+    "silicone-pro",
 }
 
 

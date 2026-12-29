@@ -232,7 +232,7 @@ async def sync_shipped_orders_async() -> dict[str, Any]:
             "carrier": carrier_id,
             "from_status": current,
             "to_status": db_status or current,
-            "meta_status": result.get("raw") or public,
+            "meta_status": result.get("raw") or result.get("status") or "",
             "updated": False,
             "error": result.get("error") or "",
         }

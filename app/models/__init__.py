@@ -47,6 +47,7 @@ class Order(SQLModel, table=True):
     bundle_enabled: bool = False
     secondary_qty: int = 1
     product_slug: str = Field(max_length=64)
+    size_cm: int | None = Field(default=None)
     tier_qty: int
     tier_price_cents: int
     cross_sell_slug: str | None = Field(default=None, max_length=64)
@@ -78,6 +79,8 @@ class Order(SQLModel, table=True):
     meta_livraison_ticket_url: str | None = Field(default=None)
     carrier: str = Field(default="meta_livraison", max_length=50, index=True)
     carrier_status: str | None = Field(default=None, max_length=50)
+    carrier_error: str | None = Field(default=None)
+    carrier_reference: str | None = Field(default=None, max_length=120)
     dispatched_at: datetime | None = Field(default=None)
     shipping_cost: float | None = Field(default=None)
     assigned_team_member_id: str = Field(default="mohammed", max_length=64, index=True)

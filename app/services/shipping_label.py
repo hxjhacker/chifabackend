@@ -25,13 +25,14 @@ from app.services.city_tarifs import TarifIndex
 from app.services.meta_livraison import parcel_code
 from app.services.meta_livraison_cities import has_arabic, latin_ville
 from app.services.pricing import cents_to_mad
+from app.services.silicone_pro import courier_name
 from app.utils.regions import region_id_for_city
 
 PAGE = (100 * mm, 100 * mm)
 TZ = ZoneInfo("Africa/Casablanca")
 META_SENDER_NAME = "CHIFA GLOW"
 META_SENDER_CODE = "7605"
-META_SENDER_PHONE = "06-20-86-38-95"
+META_SENDER_PHONE = "0605215637"
 META_DEPART_HUB = "FES"
 QUICK_SENDER_NAME = "chifaglow"
 QUICK_SENDER_CODE = "7513"
@@ -364,11 +365,12 @@ def _sku_lines(order: Any) -> list[tuple[str, int]]:
 
 
 def _meta_goods(order: Any) -> str:
-    return " | ".join(sku for sku, _qty in _sku_lines(order))
+    return " | ".join(courier_name(sku, getattr(order, "size_cm", None), sku) for sku, _qty in _sku_lines(order))
 
 
 def _quick_goods(order: Any) -> str:
-    return " | ".join(f"{sku} ({qty})" for sku, qty in _sku_lines(order))
+    size = getattr(order, "size_cm", None)
+    return " | ".join(f"{courier_name(sku, size, sku)} ({qty})" for sku, qty in _sku_lines(order))
 
 
 def _cod_number(order: Any) -> int:
@@ -452,6 +454,8 @@ PRODUCT_NAMES = {
     "extra": "مفتاح إضافي",
     "pack-royal-power": "الباك الملكي المتكامل",
     "pack-royal": "الباك الملكي المتكامل",
+    "royal-honey": "عسل الطاقة والجينسنغ الملكي",
+    "royal-oil": "زيت التدليك والنشاط المركز",
 }
 
 
@@ -459,7 +463,8 @@ def _reference_goods(order: Any) -> str:
     custom = str(getattr(order, "custom_product_name", "") or "").strip()
     parts: list[str] = []
     for index, (slug, qty) in enumerate(_sku_lines(order)):
-        name = custom if index == 0 and custom else PRODUCT_NAMES.get(slug, slug)
+        fallback = custom if index == 0 and custom else PRODUCT_NAMES.get(slug, slug)
+        name = courier_name(slug, getattr(order, "size_cm", None) if index == 0 else None, fallback)
         parts.append(f"{name} x {qty}")
     return " + ".join(parts) or "—"
 

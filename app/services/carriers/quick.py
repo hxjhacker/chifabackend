@@ -91,6 +91,7 @@ PACK_NAMES = {
     "alkhatm_alrijali": "الخاتم الرجالي",
     "almisk_alabyad": "المسك الأبيض",
     "pack-royal-power": "الباك الملكي",
+    "silicone-pro": "Pack Bien-être S1",
 }
 
 

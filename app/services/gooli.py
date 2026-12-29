@@ -19,6 +19,7 @@ from sqlmodel import Session, select
 from app.config import settings
 from app.models import Order, OrderItem
 from app.services.cities import CITIES
+from app.services.silicone_pro import courier_name
 
 BATCH_LIMIT = 200
 CARRIER = "gooli"
@@ -36,6 +37,8 @@ PACK_NAMES = {
     "extra": "مفتاح إضافي بسعر العرض",
     "pack-royal-power": "الباك الملكي المتكامل",
     "pack-royal": "الباك الملكي المتكامل",
+    "royal-honey": "عسل الطاقة والجينسنغ الملكي",
+    "royal-oil": "زيت التدليك والنشاط المركز",
 }
 
 
@@ -173,9 +176,11 @@ def _address(order: Order, city: str) -> str:
 
 def _products(session: Session, order: Order) -> list[dict[str, Any]]:
     items = session.exec(select(OrderItem).where(OrderItem.order_id == order.id)).all()
+    size_cm = getattr(order, "size_cm", None)
     rows: list[dict[str, Any]] = []
     for item in items:
-        name = PACK_NAMES.get(str(item.product_slug), str(item.product_slug or "Article"))
+        slug = str(item.product_slug or "Article")
+        name = courier_name(slug, size_cm, PACK_NAMES.get(slug, slug))
         qty = int(item.quantity or 1)
         rows.append({"name": name or "Article", "quantity": qty if qty > 0 else 1})
     if rows:
@@ -183,7 +188,8 @@ def _products(session: Session, order: Order) -> list[dict[str, Any]]:
     slug = str(getattr(order, "product_slug", "") or "Article")
     custom = str(getattr(order, "custom_product_name", "") or "").strip()
     qty = int(getattr(order, "tier_qty", 1) or 1)
-    return [{"name": custom or PACK_NAMES.get(slug, slug), "quantity": qty if qty > 0 else 1}]
+    name = courier_name(slug, size_cm, custom or PACK_NAMES.get(slug, slug))
+    return [{"name": name, "quantity": qty if qty > 0 else 1}]
 
 
 def build_order(session: Session, order: Order) -> dict[str, Any] | dict[str, str]:

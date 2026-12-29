@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlmodel import Session, create_engine
 
 from app.config import settings
+from app.services.pricing import SILICONE_PRO_TIER_PRICE_CENTS
 
 engine = create_engine(
     settings.sqlalchemy_url,
@@ -13,6 +14,7 @@ engine = create_engine(
 )
 
 ORDER_COLUMN_ALTERS = (
+    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS size_cm integer",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS address text",
     "ALTER TABLE orders ALTER COLUMN address TYPE text USING address::text",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS quartier varchar(120)",
@@ -38,6 +40,8 @@ ORDER_COLUMN_ALTERS = (
     "ALTER TABLE orders ALTER COLUMN city TYPE varchar(160)",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS carrier varchar(50) DEFAULT 'meta_livraison' NOT NULL",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS carrier_status varchar(50)",
+    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS carrier_error text",
+    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS carrier_reference varchar(120)",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS gooli_call_proof text",
     """CREATE TABLE IF NOT EXISTS gooli_webhook_events (
         event_id varchar(120) PRIMARY KEY,
@@ -142,6 +146,7 @@ PRODUCTS_SQL = (
     "UPDATE products SET default_price_cents = 19900 WHERE slug = 'quran' AND (default_price_cents IS NULL OR default_price_cents = 0)",
     "UPDATE products SET default_price_cents = 14900 WHERE slug = 'kids' AND (default_price_cents IS NULL OR default_price_cents = 0)",
     "UPDATE products SET default_price_cents = 19900 WHERE slug IN ('music', 'educative') AND (default_price_cents IS NULL OR default_price_cents = 0)",
+    f"UPDATE products SET default_price_cents = {SILICONE_PRO_TIER_PRICE_CENTS[1]} WHERE slug = 'silicone-pro' AND default_price_cents IS DISTINCT FROM {SILICONE_PRO_TIER_PRICE_CENTS[1]}",
     "CREATE UNIQUE INDEX IF NOT EXISTS ix_products_code ON products (code)",
     "ALTER TABLE products ALTER COLUMN code SET NOT NULL",
     "ALTER TABLE products ADD COLUMN IF NOT EXISTS quick_product_id integer",

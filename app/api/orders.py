@@ -14,6 +14,7 @@ from app.services.phone import normalize_ma_phone, to_national
 from app.services.pricing import (
     CROSS_SELL_CENTS,
     PRODUCT_SLUGS,
+    SILICONE_PRO_SLUG,
     UPSELL_CENTS,
     canonical_product_slug,
     cents_to_mad,
@@ -41,6 +42,7 @@ def _serialize(order: Order) -> dict:
         "phone_national": order.phone_national,
         "city": order.city,
         "product_slug": order.product_slug,
+        "size_cm": order.size_cm,
         "tier_qty": order.tier_qty,
         "cross_sell_slug": order.cross_sell_slug,
         "upsell_slug": order.upsell_slug,
@@ -60,7 +62,7 @@ def _serialize(order: Order) -> dict:
         ],
         "upsell_offer": {
             "price": 99,
-            "candidates": [s for s in PRODUCT_SLUGS if s not in {order.product_slug, order.cross_sell_slug}],
+            "candidates": [s for s in PRODUCT_SLUGS if s not in {order.product_slug, order.cross_sell_slug, SILICONE_PRO_SLUG}],
         },
         "purchase_event_id": purchase_event_id(order.id),
     }
@@ -128,7 +130,7 @@ def create_order(
     if payload.cross_sell_slug:
         if cross_slug == product_slug or payload.cross_sell_slug not in PRODUCT_SLUGS:
             raise HTTPException(status_code=422, detail="invalid_cross_sell")
-        if product_slug == "pack-royal-power":
+        if product_slug in {"pack-royal-power", SILICONE_PRO_SLUG} or cross_slug == SILICONE_PRO_SLUG:
             raise HTTPException(status_code=422, detail="cross_sell_not_available")
 
     existing = session.exec(select(Order).where(Order.event_id == payload.event_id)).first()
@@ -145,7 +147,9 @@ def create_order(
         phone=e164,
         phone_national=to_national(e164),
         city=customer_city_raw,
+        address=(payload.address or "").strip() or None,
         product_slug=product_slug,
+        size_cm=payload.size_cm if product_slug == SILICONE_PRO_SLUG else None,
         tier_qty=payload.tier_qty,
         tier_price_cents=tier_cents,
         cross_sell_slug=cross_slug,
@@ -206,7 +210,7 @@ def add_upsell(
     if order.upsell_slug:
         background.add_task(send_purchase, order, purchase_event_id(order.id))
         return _serialize(order)
-    if payload.product_slug not in PRODUCT_SLUGS:
+    if payload.product_slug not in PRODUCT_SLUGS or payload.product_slug == SILICONE_PRO_SLUG:
         raise HTTPException(status_code=422, detail="invalid_product")
     upsell_slug = canonical_product_slug(payload.product_slug)
     if upsell_slug in {order.product_slug, order.cross_sell_slug}:

@@ -75,6 +75,15 @@ class Settings(BaseSettings):
     quick_livraison_api_key: str = "6sD6fVFImLf0SyE2pzBMdOuiNqUHEJyE"
     forcelog_api_url: str = "https://api.forcelog.ma"
     forcelog_api_key: str = ""
+    ozonexpress_api_base_url: str = "https://api.ozonexpress.ma"
+    ozonexpress_customer_id: str = ""
+    ozonexpress_api_key: str = ""
+    ozonexpress_send_tracking_number: bool = False
+    ozonexpress_cities_endpoint: str = "/customers/{customer_id}/{api_key}/cities"
+    ozonexpress_city_map_json: str = ""
+    ozonexpress_tracking_endpoint: str = ""
+    ozonexpress_label_endpoint: str = ""
+    ozonexpress_webhook_token: str = ""
 
     @property
     def sqlalchemy_url(self) -> str:
