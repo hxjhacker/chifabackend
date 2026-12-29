@@ -16,6 +16,7 @@ from app.models import CityTarif
 from app.services.carriers.base import ShippingCarrierBase
 from app.services.city_tarifs import city_match_keys, fold_city
 from app.services.meta_livraison_cities import resolve_meta_city
+from app.services.city_registry import resolve_city as resolve_registry_city
 from app.utils.regions import is_region_label
 
 log = logging.getLogger(__name__)
@@ -267,6 +268,18 @@ def _candidate_city_names(order: Any) -> list[str]:
     """Official Meta city first (`shipping_city`), then typed `city`. Never the region."""
     seen: set[str] = set()
     names: list[str] = []
+    primary = str(getattr(order, "shipping_city", "") or getattr(order, "city", "") or "").strip()
+    if primary:
+        resolved = resolve_registry_city(primary)
+        if resolved.get("matched"):
+            entry = resolved.get("entry")
+            if entry is not None:
+                for item in (entry.name_fr, entry.name_ar):
+                    text = str(item or "").strip()
+                    key = fold_city(text)
+                    if text and key and key not in seen and not is_region_label(text):
+                        seen.add(key)
+                        names.append(text)
     for attr in ("shipping_city", "city"):
         raw = str(getattr(order, attr, "") or "").strip()
         if not raw or is_region_label(raw):

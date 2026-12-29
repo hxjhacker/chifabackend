@@ -42,7 +42,7 @@ class OzonExpressServiceTest(unittest.TestCase):
         payload = order_payload(order, "1")
         self.assertEqual(payload["parcel-nature"], "Pack Bien-être S1 - 18cm")
         self.assertEqual(payload["parcel-address"], "الدار البيضاء")
-        self.assertEqual(payload["tracking-number"], "CFG-AB12")
+        self.assertNotIn("tracking-number", payload)
         self.assertEqual(payload["parcel-price"], "499")
 
     def test_city_alias_mapping_arabic_to_city_id(self):

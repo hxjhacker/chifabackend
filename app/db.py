@@ -37,6 +37,7 @@ ORDER_COLUMN_ALTERS = (
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS meta_livraison_sent_at timestamptz",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS meta_livraison_ticket_url text",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS shipping_city varchar(160)",
+    "ALTER TABLE orders ADD COLUMN IF NOT EXISTS city_key varchar(80)",
     "ALTER TABLE orders ALTER COLUMN city TYPE varchar(160)",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS carrier varchar(50) DEFAULT 'meta_livraison' NOT NULL",
     "ALTER TABLE orders ADD COLUMN IF NOT EXISTS carrier_status varchar(50)",
@@ -56,6 +57,7 @@ ORDER_COLUMN_ALTERS = (
     "CREATE INDEX IF NOT EXISTS ix_orders_created_at ON orders (created_at)",
     "CREATE INDEX IF NOT EXISTS ix_orders_confirmed_at ON orders (confirmed_at)",
     "CREATE INDEX IF NOT EXISTS ix_orders_meta_livraison_code ON orders (meta_livraison_code)",
+    "CREATE INDEX IF NOT EXISTS ix_orders_city_key ON orders (city_key)",
     """
     CREATE INDEX IF NOT EXISTS ix_orders_undispatched_status_created
     ON orders (status, created_at DESC)
@@ -139,6 +141,22 @@ DELIVERY_CITIES_SQL = (
     "CREATE INDEX IF NOT EXISTS ix_delivery_cities_search_blob ON delivery_cities (search_blob)",
 )
 
+CITY_ALIASES_SQL = (
+    """
+    CREATE TABLE IF NOT EXISTS city_aliases (
+      id uuid PRIMARY KEY,
+      alias_raw varchar(180) NOT NULL,
+      alias_norm varchar(180) NOT NULL,
+      city_key varchar(80) NOT NULL,
+      created_by varchar(80) NOT NULL DEFAULT 'admin',
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS ix_city_aliases_alias_norm ON city_aliases (alias_norm)",
+    "CREATE INDEX IF NOT EXISTS ix_city_aliases_city_key ON city_aliases (city_key)",
+)
+
 PRODUCTS_SQL = (
     "ALTER TABLE products ADD COLUMN IF NOT EXISTS code varchar(64)",
     "ALTER TABLE products ADD COLUMN IF NOT EXISTS default_price_cents integer DEFAULT 0 NOT NULL",
@@ -185,6 +203,8 @@ def ensure_order_columns() -> None:
         for sql in PRODUCTS_SQL:
             _exec_isolated(conn, sql)
         for sql in DELIVERY_CITIES_SQL:
+            _exec_isolated(conn, sql)
+        for sql in CITY_ALIASES_SQL:
             _exec_isolated(conn, sql)
 
 

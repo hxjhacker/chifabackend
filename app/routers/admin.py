@@ -36,6 +36,11 @@ from app.services.pricing import cents_to_mad
 from app.services.page_views import observatory_stats
 from app.services.logistics_analytics import logistics_analytics
 from app.services.city_tarifs import list_lookup_tarifs, load_tarif_index, serialize_tarifs, sync_meta_city_tarifs
+from app.services.city_registry import (
+    list_cities as list_registry_cities,
+    resolve_city as resolve_registry_city,
+    save_city_alias,
+)
 from app.services.carrier_rates import (
     apply_city_rate_patch,
     extract_quick_billed_fee,
@@ -108,6 +113,17 @@ class QuickStockDispatchRequest(BaseModel):
 
 class RefreshTrackingRequest(BaseModel):
     tracking_number: str | None = None
+
+
+class ResolveOrderCityRequest(BaseModel):
+    city_key: str
+    alias_raw: str | None = None
+    save_alias: bool = False
+
+
+class BulkCityValidationRequest(BaseModel):
+    order_ids: list[str] = Field(default_factory=list)
+    carrier: str
 
 
 _QUICK_ORDER_SNAPSHOT_ATTRS = (
@@ -352,6 +368,7 @@ def _serialize_order(order: Order, session: Session | None = None) -> dict:
         "created_at": _iso(order.created_at),
         "full_name": order.full_name,
         "city": order.city,
+        "city_key": getattr(order, "city_key", None),
         "shipping_city": getattr(order, "shipping_city", None),
         "phone": order.phone,
         "phone_national": order.phone_national,
@@ -730,6 +747,8 @@ def apply_order_update(
         if len(city_val) < 2:
             raise HTTPException(status_code=422, detail="invalid_city")
         _assign(order, known, "city", city_val)
+        city_hit = resolve_registry_city(city_val, session=session)
+        _assign(order, known, "city_key", city_hit.get("city_key") or None)
         if "shipping_city" not in data:
             official = city_val if is_official_meta_city(city_val) else resolve_meta_city(city_val)
             if official and is_official_meta_city(official):
@@ -745,9 +764,15 @@ def apply_order_update(
                 shipping = resolved
         _assign(order, known, "shipping_city", shipping)
         if shipping:
+            city_hit = resolve_registry_city(shipping, session=session)
+            if city_hit.get("city_key"):
+                _assign(order, known, "city_key", city_hit.get("city_key"))
+        if shipping:
             region_id = region_id_for_city(shipping)
             if region_id:
                 _assign(order, known, "region_id", region_id)
+    if "city_key" in data and data["city_key"] is not None:
+        _assign(order, known, "city_key", str(data["city_key"]).strip()[:80] or None)
     if "product_slug" in data and data["product_slug"]:
         raw = str(data["product_slug"]).strip()[:64]
         slug = resolve_order_slug(session, raw) if session is not None else raw
@@ -1227,6 +1252,7 @@ def admin_create_order(
         phone=e164,
         phone_national=to_national(e164),
         city=city,
+        city_key=resolve_registry_city(city, session=session).get("city_key") or None,
         shipping_city=shipping,
         product_slug=slug,
         tier_qty=qty,
@@ -1257,11 +1283,12 @@ def admin_create_order(
         return _serialize_order(order, session)
     except Exception:
         session.rollback()
+        city_key = resolve_registry_city(city, session=session).get("city_key") or None
         session.execute(
             text(
                 """
-                INSERT INTO orders (id, full_name, phone, city, product_slug, tier_qty, total_cents, status, event_id)
-                VALUES (:id, :full_name, :phone, :city, :product_slug, :tier_qty, :total_cents, :status, :event_id)
+                INSERT INTO orders (id, full_name, phone, city, city_key, product_slug, tier_qty, total_cents, status, event_id)
+                VALUES (:id, :full_name, :phone, :city, :city_key, :product_slug, :tier_qty, :total_cents, :status, :event_id)
                 """
             ),
             {
@@ -1269,6 +1296,7 @@ def admin_create_order(
                 "full_name": name,
                 "phone": e164,
                 "city": city,
+                "city_key": city_key,
                 "product_slug": slug,
                 "tier_qty": qty,
                 "total_cents": cents,
@@ -1363,6 +1391,7 @@ def admin_update_order(
         status_value = str(data.get("status") or order.status)
         if data.get("status"):
             _assert_status_transition(str(order.status or "new"), status_value)
+        city_key = resolve_registry_city(city, session=session).get("city_key") or None
         try:
             session.execute(
                 text(
@@ -1370,6 +1399,7 @@ def admin_update_order(
                     UPDATE orders SET
                       full_name = :full_name,
                       city = :city,
+                      city_key = :city_key,
                       shipping_city = :shipping_city,
                       product_slug = :product_slug,
                       tier_qty = :tier_qty,
@@ -1383,6 +1413,7 @@ def admin_update_order(
                     "id": str(order.id),
                     "full_name": name or order.full_name,
                     "city": city or order.city,
+                    "city_key": city_key,
                     "shipping_city": shipping,
                     "product_slug": slug,
                     "tier_qty": qty,
@@ -1699,6 +1730,68 @@ async def admin_send_livraison(order_id: str, request: Request):
                 "traceback": tb,
             },
         )
+
+
+@router.get("/cities")
+def admin_cities(admin: dict = Depends(get_current_admin)):
+    _ = admin
+    return {"cities": list_registry_cities()}
+
+
+@router.post("/orders/{order_id}/resolve-city")
+def admin_resolve_order_city(
+    order_id: str,
+    payload: ResolveOrderCityRequest,
+    admin: dict = Depends(get_current_admin),
+    session: Session = Depends(get_session),
+):
+    _ = admin
+    order = _load_order(session, order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="order_not_found")
+    city_key = str(payload.city_key or "").strip()
+    if not city_key:
+        raise HTTPException(status_code=422, detail="city_key_required")
+    order.city_key = city_key
+    session.add(order)
+    if payload.save_alias:
+        alias_raw = str(payload.alias_raw or order.city or "").strip()
+        save_city_alias(session, alias_raw, city_key, created_by=str(admin.get("sub") or "admin"))
+    session.commit()
+    session.refresh(order)
+    return {"ok": True, "order": _serialize_order(order, session)}
+
+
+@router.post("/orders/validate-cities")
+def admin_validate_cities_for_carrier(
+    payload: BulkCityValidationRequest,
+    admin: dict = Depends(get_current_admin),
+    session: Session = Depends(get_session),
+):
+    _ = admin
+    carrier = _requested_carrier(payload.carrier)
+    if not carrier:
+        raise HTTPException(status_code=422, detail="invalid_carrier")
+    rows: list[dict[str, Any]] = []
+    for token in payload.order_ids:
+        order = _load_order(session, token)
+        if not order:
+            continue
+        raw_city = str(getattr(order, "shipping_city", None) or order.city or "").strip()
+        ref = f"CFG-{str(order.id).replace('-', '')[:6].upper()}"
+        resolved = resolve_registry_city(raw_city, carrier=carrier, session=session, order_ref=ref)
+        rows.append(
+            {
+                "order_id": str(order.id),
+                "reference": ref,
+                "city_raw": raw_city,
+                "city_key": resolved.get("city_key") or "",
+                "matched": bool(resolved.get("matched")),
+                "suggestions": resolved.get("suggestions") or [],
+                "error_message": resolved.get("error_message") or "",
+            }
+        )
+    return {"carrier": carrier, "results": rows}
 
 
 def _prepare_quick_stock_dispatch(order_id: str, body: QuickStockDispatchRequest) -> dict[str, Any] | JSONResponse:

@@ -20,7 +20,7 @@ from app.routers.admin_products import router as admin_products_router
 from app.routers.admin_pricing import router as admin_pricing_router
 from app.config import settings
 from app.db import engine, ensure_order_columns
-from app.models import CityTarif, DeliveryCity, Order, OrderItem, Product, TrackingEvent, PageView, PushSubscription  # noqa: F401
+from app.models import CityAlias, CityTarif, DeliveryCity, Order, OrderItem, Product, TrackingEvent, PageView, PushSubscription  # noqa: F401
 from app.seed import seed_products
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

@@ -11,6 +11,7 @@ import httpx
 
 from app.config import settings
 from app.services.cities import CITIES
+from app.services.city_registry import resolve_city as resolve_registry_city
 from app.services.silicone_pro import courier_name
 
 DEFAULT_TIMEOUT = 20.0
@@ -244,26 +245,15 @@ async def fetch_cities(*, force: bool = False) -> list[dict[str, Any]]:
 
 
 async def resolve_city(raw_city: str, shipping_city: str = "") -> dict[str, str] | None:
-    city_keys: list[str] = []
-    for text in (shipping_city, raw_city):
-        value = str(text or "").strip()
-        if not value:
-            continue
-        key = _fold(value)
-        if key:
-            city_keys.append(key)
-            city_keys.append(key.replace(" ", ""))
-    if not city_keys:
+    preferred = str(shipping_city or raw_city or "").strip()
+    if not preferred:
         return None
-    rows = await fetch_cities()
-    index = _city_index(rows) if rows else {}
-    index.update(_city_from_env())
-    if not index:
+    resolved = resolve_registry_city(preferred, carrier="ozonexpress")
+    if not resolved.get("matched"):
         return None
-    for key in city_keys:
-        hit = index.get(key)
-        if hit:
-            return hit
+    carrier_value = resolved.get("carrier_value") or {}
+    if isinstance(carrier_value, dict) and carrier_value.get("city_id"):
+        return {"id": str(carrier_value["city_id"]), "name": str(carrier_value.get("city_name") or "")}
     return None
 
 
@@ -381,13 +371,20 @@ async def create_parcel(order: Any) -> dict[str, Any]:
     phone = normalize_phone(str(getattr(order, "phone_national", "") or getattr(order, "phone", "") or ""))
     if not phone:
         return {"ok": False, "error": "invalid_ma_phone", "raw": None}
-    city = await resolve_city(
-        str(getattr(order, "city", "") or ""),
-        str(getattr(order, "shipping_city", "") or ""),
+    raw_city = str(getattr(order, "shipping_city", "") or getattr(order, "city", "") or "")
+    order_ref = normalize_reference(str(getattr(order, "external_ref", None) or getattr(order, "id", None) or ""))
+    city_hit = resolve_registry_city(
+        raw_city,
+        carrier="ozonexpress",
+        order_ref=order_ref,
     )
-    if not city:
-        return {"ok": False, "error": "ozonexpress_city_unmapped", "raw": None}
-    payload = order_payload(order, city["id"])
+    if not city_hit.get("matched"):
+        return {"ok": False, "error": city_hit.get("error_message") or "ozonexpress_city_unmapped", "raw": {"city": raw_city}}
+    carrier_city = city_hit.get("carrier_value") or {}
+    city_id = str(carrier_city.get("city_id") or "").strip()
+    if not city_id:
+        return {"ok": False, "error": city_hit.get("error_message") or "ozonexpress_city_unmapped", "raw": {"city": raw_city}}
+    payload = order_payload(order, city_id)
     if not payload.get("parcel-phone"):
         return {"ok": False, "error": "invalid_ma_phone", "raw": payload}
     url = add_parcel_url()

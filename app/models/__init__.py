@@ -35,6 +35,7 @@ class Order(SQLModel, table=True):
     phone: str = Field(max_length=20, index=True)
     phone_national: str = Field(max_length=20, default="")
     city: str = Field(max_length=160)
+    city_key: str | None = Field(default=None, max_length=80, index=True)
     shipping_city: str | None = Field(default=None, max_length=160)
     address: str | None = Field(default=None)
     quartier: str | None = Field(default=None, max_length=120)
@@ -117,6 +118,18 @@ class DeliveryCity(SQLModel, table=True):
     competitor_name: str = Field(default="ناقل بديل", max_length=80)
     competitor_delivery_price: float | None = Field(default=None)
     competitor_retour_price: float = 15.0
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class CityAlias(SQLModel, table=True):
+    __tablename__ = "city_aliases"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    alias_raw: str = Field(max_length=180)
+    alias_norm: str = Field(max_length=180, unique=True, index=True)
+    city_key: str = Field(max_length=80, index=True)
+    created_by: str = Field(default="admin", max_length=80)
+    created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
 

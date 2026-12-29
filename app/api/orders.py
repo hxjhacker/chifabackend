@@ -22,6 +22,7 @@ from app.services.pricing import (
     tier_prices_for,
 )
 from app.services.push import notify_new_order
+from app.services.city_registry import resolve_city
 from app.services.sheets import product_name_ar, push_order_to_sheets
 
 router = APIRouter(prefix="/api")
@@ -147,6 +148,7 @@ def create_order(
         phone=e164,
         phone_national=to_national(e164),
         city=customer_city_raw,
+        city_key=resolve_city(customer_city_raw).get("city_key") or None,
         address=(payload.address or "").strip() or None,
         product_slug=product_slug,
         size_cm=payload.size_cm if product_slug == SILICONE_PRO_SLUG else None,

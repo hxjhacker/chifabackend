@@ -19,6 +19,7 @@ from app.services.meta_livraison_cities import (
     latin_ville,
     resolve_meta_city,
 )
+from app.services.city_registry import resolve_city as resolve_registry_city
 
 EMPTY_KEYS = {"", "YOUR_API_KEY_HERE", "YOUR_API_SECRET_HERE"}
 DEFAULT_BASE = "https://api.metalivraison.ma/colis-service"
@@ -124,7 +125,13 @@ def latin_city(raw: str) -> str:
 
 
 def _official_ville(*candidates: str) -> str:
-    """Return Meta's exact official city string. Never strip hubs or dashes."""
+    """Return Meta's exact official city string. Never guess silently."""
+    for candidate in candidates:
+        resolved = resolve_registry_city(candidate, carrier="meta_livraison")
+        if resolved.get("matched"):
+            carrier_value = resolved.get("carrier_value")
+            if isinstance(carrier_value, str) and carrier_value.strip():
+                return carrier_value.strip()
     for candidate in candidates:
         text = str(candidate or "").strip()
         if not text:
@@ -134,7 +141,7 @@ def _official_ville(*candidates: str) -> str:
         resolved = resolve_meta_city(text)
         if resolved and is_official_meta_city(resolved) and not has_arabic(resolved):
             return resolved
-    return FALLBACK_VILLE
+    return ""
 
 
 def sanitize_meta_address(address: str) -> str:
@@ -168,6 +175,9 @@ def build_payload(order: Any, phone: str) -> dict[str, Any]:
         fallback="",
     )
     ville = _official_ville(shipping_city, raw_city)
+    if not ville:
+        label = shipping_city or raw_city or "غير محددة"
+        raise ValueError(f'المدينة غير مطابقة مع لائحة Meta Livraison: "{label}"')
     unmapped = ville == FALLBACK_VILLE and not (
         is_official_meta_city(shipping_city) or is_official_meta_city(raw_city)
     )

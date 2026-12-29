@@ -63,6 +63,7 @@ class OrderUpdate(BaseModel):
     customer_name: str | None = None
     full_name: str | None = None
     city: str | None = Field(default=None, max_length=160)
+    city_key: str | None = Field(default=None, max_length=80)
     shipping_city: str | None = Field(default=None, max_length=160)
     region: str | None = None
     region_id: str | None = None

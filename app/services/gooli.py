@@ -19,6 +19,7 @@ from sqlmodel import Session, select
 from app.config import settings
 from app.models import Order, OrderItem
 from app.services.cities import CITIES
+from app.services.city_registry import resolve_city as resolve_registry_city
 from app.services.silicone_pro import courier_name
 
 BATCH_LIMIT = 200
@@ -117,6 +118,11 @@ def _fold(value: str) -> str:
 
 
 def to_gooli_city(raw: str | None) -> str | None:
+    resolved = resolve_registry_city(str(raw or ""), carrier="gooli")
+    if resolved.get("matched"):
+        value = resolved.get("carrier_value")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
     needle = _fold(str(raw or ""))
     if len(needle) < 2:
         return None
